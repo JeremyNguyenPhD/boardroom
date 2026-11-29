@@ -19,7 +19,7 @@ A split-screen desktop app for using ChatGPT, Claude, Gemini, Grok, Kimi, and De
 - Send to All reaches ChatGPT more reliably: it waits for ChatGPT to finish loading, finds its current message box, and types the prompt again if Send does not become available.
 - ChatGPT opens with an empty message box when Boardroom starts, instead of showing the last prompt Boardroom sent. Drafts you typed into ChatGPT yourself are kept.
 - New **Close Windows** button and **Window → Close All Browser Windows…** menu item close every link and sign-in window Boardroom opened, after asking first.
-- Prompts containing `<` or `&` are now sent exactly as typed.
+- Prompts containing `<` or `&` are now sent to ChatGPT exactly as typed.
 
 ## Changes in 1.2.1
 
