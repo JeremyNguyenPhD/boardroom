@@ -146,6 +146,8 @@ test('all synchronized runtime helpers exist and resolve without Electron', () =
     'src/lib/popup-controls.js',
     'src/lib/popup-page.js',
     'src/lib/url-utils.js',
+    'src/lib/chatgpt-send.js',
+    'src/lib/browser-windows.js',
     'src/popup.html'
   ]) {
     assert.equal(fs.existsSync(path.join(root, relativePath)), true, `${relativePath} is required`);
@@ -154,15 +156,17 @@ test('all synchronized runtime helpers exist and resolve without Electron', () =
   assert.doesNotThrow(() => require('../src/lib/link-actions'));
   assert.doesNotThrow(() => require('../src/lib/popup-routing'));
   assert.doesNotThrow(() => require('../src/lib/popup-controls'));
+  assert.doesNotThrow(() => require('../src/lib/chatgpt-send'));
+  assert.doesNotThrow(() => require('../src/lib/browser-windows'));
 });
 
-test('v1.2.1 package metadata is coherent and keeps the public build boundary', () => {
+test('v1.3.0 package metadata is coherent and keeps the public build boundary', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
 
-  assert.equal(pkg.version, '1.2.1');
-  assert.equal(lock.version, '1.2.1');
-  assert.equal(lock.packages[''].version, '1.2.1');
+  assert.equal(pkg.version, '1.3.0');
+  assert.equal(lock.version, '1.3.0');
+  assert.equal(lock.packages[''].version, '1.3.0');
   assert.equal(pkg.license, 'MIT');
   assert.equal(pkg.scripts.test, releaseTestCommand);
   assert.deepEqual(pkg.build.files, ['src/**/*', 'package.json']);
@@ -182,7 +186,7 @@ test('CI tests before both platform builds and publishes tags only', () => {
   assert.equal(workflow.includes('GITHUB_REF_NAME'), true);
 });
 
-test('README documents the v1.2.1 features and unsigned-app guidance', () => {
+test('README documents the v1.3.0 features and unsigned-app guidance', () => {
   const readme = read('README.md');
 
   for (const phrase of [
@@ -192,8 +196,9 @@ test('README documents the v1.2.1 features and unsigned-app guidance', () => {
     'Paste an image',
     'New Chat',
     'one Boardroom window',
-    'Boardroom-1.2.1-universal.dmg',
-    'Boardroom-Setup-1.2.1.exe',
+    'Close Windows',
+    'Boardroom-1.3.0-universal.dmg',
+    'Boardroom-Setup-1.3.0.exe',
     'macOS may show a warning',
     'Windows SmartScreen may show a warning',
     'npm ci',
@@ -490,4 +495,43 @@ test('a second launch hands focus to the running Boardroom instead of opening an
   const main = read('src/main.js');
   assert.match(main, /app\.requestSingleInstanceLock\(\)/);
   assert.match(main, /app\.on\('second-instance'/);
+});
+
+test('Send to All uses the ChatGPT send helper and logs each attempt', () => {
+  const html = read('src/index.html');
+  assert.ok(html.indexOf('<script src="./lib/chatgpt-send.js"></script>') < html.indexOf('const promptInput'));
+  assert.match(html, /BoardroomChatGPTSend\.buildChatGPTSendScript\(prompt\)/);
+  const { buildChatGPTSendScript } = require('../src/lib/chatgpt-send');
+  assert.doesNotThrow(() => new Function('return ' + buildChatGPTSendScript('a `quoted` <b> & "prompt"')));
+});
+
+test('ChatGPT starts empty after launch, keeping drafts typed by hand', () => {
+  const html = read('src/index.html');
+  assert.match(html, /function clearChatGPTDraftOnStartup\(\)/);
+  assert.match(html, /chatgptEmptyComposerScript\(\[\], 30, sentPrompts\)/);
+});
+
+test('Close All Browser Windows asks first and never closes the main window', async () => {
+  const { closeAllBrowserWindows } = require('../src/lib/browser-windows');
+  const makeWin = () => ({ gone: false, isDestroyed() { return this.gone; }, close() { this.gone = true; }, destroy() { this.gone = true; } });
+  const mainWindow = makeWin();
+  const popups = [makeWin(), makeWin()];
+  const BrowserWindow = { getAllWindows: () => [mainWindow, ...popups] };
+  let asked;
+  const cancelled = await closeAllBrowserWindows({
+    BrowserWindow, mainWindow, forceCloseAfterMs: -1,
+    dialog: { showMessageBox: async (_parent, opts) => { asked = opts; return { response: 0 }; } }
+  });
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(asked.defaultId, 0);
+  assert.ok(popups.every(win => !win.gone));
+  const result = await closeAllBrowserWindows({
+    BrowserWindow, mainWindow, forceCloseAfterMs: -1,
+    dialog: { showMessageBox: async () => ({ response: 1 }) }
+  });
+  assert.equal(result.closed, 2);
+  assert.ok(popups.every(win => win.gone));
+  assert.equal(mainWindow.gone, false);
+  const main = read('src/main.js');
+  assert.match(main, /label: 'Close All Browser Windows…'/);
 });

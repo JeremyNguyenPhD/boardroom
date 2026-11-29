@@ -9,6 +9,9 @@ const {
 const {
   createWindowOpenHandler
 } = require('./lib/popup-routing');
+const {
+  closeAllBrowserWindows
+} = require('./lib/browser-windows');
 
 const PROVIDER_PARTITIONS = new Set([
   'persist:chatgpt',
@@ -134,6 +137,12 @@ function createApplicationMenu() {
       submenu: [
         { role: 'minimize' },
         { role: 'zoom' },
+        { type: 'separator' },
+        {
+          label: 'Close All Browser Windows…',
+          accelerator: 'CmdOrCtrl+Alt+Shift+W',
+          click: () => confirmAndCloseBrowserWindows()
+        },
         ...(isMac ? [
           { type: 'separator' },
           { role: 'front' },
@@ -267,6 +276,13 @@ function configurePopupRouting(contents, partition) {
     configurePopupRouting(childWindow.webContents, partition);
   });
 }
+
+// Close every link and sign-in window, after asking; the main window stays open.
+function confirmAndCloseBrowserWindows() {
+  return closeAllBrowserWindows({ BrowserWindow, dialog, mainWindow });
+}
+
+ipcMain.handle('close-all-browser-windows', async () => confirmAndCloseBrowserWindows());
 
 // Handle popup windows for OAuth and external links
 ipcMain.handle('open-popup-window', async (event, url, title, partition) => {

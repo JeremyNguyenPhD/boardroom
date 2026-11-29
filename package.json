@@ -1,6 +1,6 @@
 {
   "name": "boardroom",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Split-screen interface for ChatGPT, Claude, Gemini, Grok, Kimi, and DeepSeek",
   "main": "src/main.js",
   "scripts": {
