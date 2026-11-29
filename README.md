@@ -12,6 +12,14 @@ A split-screen desktop app for using ChatGPT, Claude, Gemini, Grok, Kimi, and De
 - Show or hide providers without sending prompts to hidden panels.
 - Right-click provider links to copy their URL or open them in your system browser.
 - Open clicked links in a controlled Boardroom popup with an editable address bar and the provider's existing session.
+- Close all of those popup windows at once with **Close Windows** (next to Send to All) or **Window → Close All Browser Windows…**, after a confirmation; Boardroom itself stays open.
+
+## Changes in 1.3.0
+
+- Send to All reaches ChatGPT more reliably: it waits for ChatGPT to finish loading, finds its current message box, and types the prompt again if Send does not become available.
+- ChatGPT opens with an empty message box when Boardroom starts, instead of showing the last prompt Boardroom sent. Drafts you typed into ChatGPT yourself are kept.
+- New **Close Windows** button and **Window → Close All Browser Windows…** menu item close every link and sign-in window Boardroom opened, after asking first.
+- Prompts containing `<` or `&` are now sent to ChatGPT exactly as typed.
 
 ## Changes in 1.2.1
 
@@ -33,8 +41,8 @@ A split-screen desktop app for using ChatGPT, Claude, Gemini, Grok, Kimi, and De
 ## Download
 
 Go to [Releases](../../releases/latest) and download:
-- **Mac**: `Boardroom-1.2.1-universal.dmg`
-- **Windows**: `Boardroom-Setup-1.2.1.exe`
+- **Mac**: `Boardroom-1.3.0-universal.dmg`
+- **Windows**: `Boardroom-Setup-1.3.0.exe`
 
 ### System Requirements
 

@@ -337,6 +337,23 @@
       transform: translateY(1px);
     }
 
+    #close-windows-btn {
+      padding: 14px 16px;
+      background: #ffffff;
+      color: #6b5d52;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      cursor: pointer;
+      font-size: 13px;
+      white-space: nowrap;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+      transition: all 0.2s;
+    }
+
+    #close-windows-btn:hover {
+      background: #f7f3ef;
+    }
+
     #attach-btn {
       padding: 14px 16px;
       background: #ffffff;
@@ -492,9 +509,11 @@
     </div>
     <textarea id="prompt-input" placeholder="Type your prompt here... (Cmd+V pastes an image, Cmd+Enter to submit to all)" rows="2"></textarea>
     <button id="submit-btn">Send to All</button>
+    <button id="close-windows-btn" title="Close all browser windows Boardroom opened for links (asks first)">Close Windows</button>
   </div>
 
   <script src="./lib/clipboard-image.js"></script>
+  <script src="./lib/chatgpt-send.js"></script>
   <script>
     const promptInput = document.getElementById('prompt-input');
     const submitBtn = document.getElementById('submit-btn');
@@ -798,20 +817,32 @@
       newChatKey: 'new-conversation'
     };
 
-    // Resolves to { removed: [where], drafts: [plain text of each removed draft] }.
-    const CHATGPT_CLEAR_DRAFT_SCRIPT = `
+    // Resolves to { removed: [where], drafts: [plain text of each removed draft], kept: [where] }.
+    // onlyTexts: null removes the new-chat draft whatever it says (New Chat). A list of
+    // whitespace-free texts removes it only if it is one of them (Boardroom launch), so a
+    // draft the user typed into ChatGPT by hand survives a restart.
+    function chatgptClearDraftScript(onlyTexts = null) {
+      return `
       (async function() {
         const keys = ${JSON.stringify(CHATGPT_DRAFT_KEYS)};
         const cfg = ${JSON.stringify(CHATGPT_DRAFT_DB)};
+        const only = ${JSON.stringify(onlyTexts)};
+        const allowed = t => only === null || only.includes(String(t).replace(/\\s+/g, ''));
         const removed = [];
         const drafts = [];
+        const kept = [];
 
-        for (const key of keys) {
-          const value = localStorage.getItem(key);
-          if (value !== null) {
-            if (key === keys[0] && value.trim()) drafts.push(value);
-            localStorage.removeItem(key);
-            removed.push('localStorage:' + key);
+        const lsDraft = localStorage.getItem(keys[0]);
+        if (only !== null && lsDraft !== null && !allowed(lsDraft)) {
+          kept.push('localStorage:' + keys[0]);
+        } else {
+          for (const key of keys) {
+            const value = localStorage.getItem(key);
+            if (value !== null) {
+              if (key === keys[0] && value.trim()) drafts.push(value);
+              localStorage.removeItem(key);
+              removed.push('localStorage:' + key);
+            }
           }
         }
 
@@ -840,9 +871,11 @@
                   req.onerror = () => reject(req.error);
                 });
                 const saved = state && state[cfg.draftsKey];
-                if (saved && saved[cfg.newChatKey]) {
-                  const entry = saved[cfg.newChatKey];
-                  const text = docText(entry.prompt && entry.prompt.document);
+                const entry = saved && saved[cfg.newChatKey];
+                const text = entry ? docText(entry.prompt && entry.prompt.document) : '';
+                if (entry && !allowed(text)) {
+                  kept.push('indexedDB:' + cfg.draftsKey + '/' + cfg.newChatKey);
+                } else if (entry) {
                   if (text.trim()) drafts.push(text);
                   delete saved[cfg.newChatKey];
                   store.put(state, cfg.record);
@@ -862,30 +895,35 @@
           removed.push('indexedDB failed: ' + error.message);
         }
 
-        return { removed, drafts };
+        return { removed, drafts, kept };
       })()
     `;
+    }
+    const CHATGPT_CLEAR_DRAFT_SCRIPT = chatgptClearDraftScript(null);
 
     // After the new page loads: clear the saved draft again (the old page may have
     // re-saved it while closing) and, if the message box still shows an old draft,
     // empty it. Only text matching a removed draft is cleared, never text typed after
     // New Chat.
-    function chatgptEmptyComposerScript(oldDrafts) {
+    // maxTries: how many times (300 ms apart) to look for the restored draft.
+    // onlyTexts: passed to chatgptClearDraftScript (null = clear any new-chat draft).
+    function chatgptEmptyComposerScript(oldDrafts, maxTries = 10, onlyTexts = null) {
       return `
       (async function() {
-        const cleared = await ${CHATGPT_CLEAR_DRAFT_SCRIPT.trim()};
+        const cleared = await ${chatgptClearDraftScript(onlyTexts).trim()};
         // Whitespace is ignored: the message box's textContent joins paragraphs with no
         // newline, while the saved draft separates them.
         const norm = t => String(t).replace(/\\s+/g, '');
         const drafts = ${JSON.stringify(oldDrafts || [])}.concat(cleared.drafts)
           .map(norm)
           .filter(Boolean);
-        const result = { removedAfterLoad: cleared.removed, clearedComposer: false };
+        const result = { removedAfterLoad: cleared.removed, keptDrafts: cleared.kept, clearedComposer: false };
         if (drafts.length === 0) return Object.assign(result, { reason: 'no saved draft' });
         return new Promise((resolve) => {
           let tries = 0;
           function check() {
             const input = document.querySelector('#prompt-textarea') ||
+                          document.querySelector('div.ProseMirror[contenteditable="true"]') ||
                           document.querySelector('textarea') ||
                           document.querySelector('[contenteditable="true"]');
             const text = input ? (input.tagName === 'TEXTAREA' ? input.value : input.textContent) : '';
@@ -900,7 +938,7 @@
                 document.execCommand('delete', false, null);
               }
               resolve(Object.assign(result, { clearedComposer: true, clearedChars: text.length, tries }));
-            } else if (tries++ < 10) {
+            } else if (tries++ < ${Number(maxTries) || 10}) {
               setTimeout(check, 300);
             } else {
               resolve(Object.assign(result, { composerFound: !!input, composerEmpty: !norm(text), tries }));
@@ -958,6 +996,29 @@
         console.log('Reloaded ChatGPT to start new chat');
       }
     }
+
+    // A fresh Boardroom launch should open ChatGPT with an empty message box. ChatGPT
+    // keeps the last unsent new-chat text and restores it on load, and text Boardroom
+    // typed in is never cleared from there (see above), so the last prompt would
+    // reappear ready to send again. Run the same clean-up once, on ChatGPT's first load
+    // after Boardroom starts. Cold starts draw the page slowly, so look for up to ~9 s.
+    // Only a draft matching a prompt Super Send recently sent is removed, so a message
+    // the user typed into ChatGPT by hand and left unsent survives a restart. Only text
+    // matching the removed draft is cleared from the box, never anything typed since.
+    function clearChatGPTDraftOnStartup() {
+      chatgptView.addEventListener('did-finish-load', async () => {
+        const report = { at: new Date().toISOString(), when: 'startup', url: chatgptView.getURL() };
+        const sentPrompts = loadChatGPTSentPrompts();
+        report.knownSentPrompts = sentPrompts.length;
+        try {
+          Object.assign(report, await chatgptView.executeJavaScript(chatgptEmptyComposerScript([], 30, sentPrompts)));
+        } catch (error) {
+          report.afterLoad = 'failed: ' + error.message;
+        }
+        window.electronAPI.writeDebugFile(report, 'chatgpt-startup-draft-debug.json').catch(() => {});
+      }, { once: true });
+    }
+    clearChatGPTDraftOnStartup();
 
     function newChatAll() {
       // Create new chat in ChatGPT (clears its saved draft first; see above)
@@ -1353,6 +1414,107 @@
       });
     }
 
+    // ChatGPT Super Send. The in-page steps live in src/lib/chatgpt-send.js.
+    // Every attempt (sent, failed or skipped) is kept, newest last, so an occasional
+    // miss can be diagnosed afterwards:
+    //   test-results/chatgpt-send-debug.json    the latest attempt
+    //   test-results/chatgpt-send-history.json  the last 50 attempts
+    const CHATGPT_SEND_HISTORY_KEY = 'boardroom.chatgptSendHistory';
+    const CHATGPT_SEND_HISTORY_LIMIT = 50;
+
+    // The last few prompts Super Send typed into ChatGPT (whitespace removed), kept in
+    // Boardroom's own storage so launch-time clean-up can tell them from hand-typed drafts.
+    const CHATGPT_SENT_PROMPTS_KEY = 'boardroom.chatgptSentPrompts';
+    const CHATGPT_SENT_PROMPTS_LIMIT = 20;
+
+    function loadChatGPTSentPrompts() {
+      try {
+        const list = JSON.parse(localStorage.getItem(CHATGPT_SENT_PROMPTS_KEY) || '[]');
+        return Array.isArray(list) ? list.filter(item => typeof item === 'string' && item) : [];
+      } catch (error) {
+        return [];
+      }
+    }
+
+    function rememberChatGPTSentPrompt(prompt) {
+      const text = String(prompt).replace(/\s+/g, '');
+      if (!text) return;
+      const list = loadChatGPTSentPrompts().filter(item => item !== text);
+      list.push(text);
+      try {
+        localStorage.setItem(CHATGPT_SENT_PROMPTS_KEY, JSON.stringify(list.slice(-CHATGPT_SENT_PROMPTS_LIMIT)));
+      } catch (error) {
+        console.error('Could not save sent ChatGPT prompt:', error);
+      }
+    }
+
+    function recordChatGPTSend(entry) {
+      let history = [];
+      try {
+        history = JSON.parse(localStorage.getItem(CHATGPT_SEND_HISTORY_KEY) || '[]');
+        if (!Array.isArray(history)) history = [];
+      } catch (error) {
+        history = [];
+      }
+      history.push(entry);
+      history = history.slice(-CHATGPT_SEND_HISTORY_LIMIT);
+      try {
+        localStorage.setItem(CHATGPT_SEND_HISTORY_KEY, JSON.stringify(history));
+      } catch (error) {
+        console.error('Could not save ChatGPT send history:', error);
+      }
+      if (entry.result && !String(entry.result).startsWith('clicked')) {
+        console.error('ChatGPT send did not click Send:', entry);
+      }
+      window.electronAPI.writeDebugFile(entry, 'chatgpt-send-debug.json').catch(() => {});
+      window.electronAPI.writeDebugFile(history, 'chatgpt-send-history.json').catch(() => {});
+    }
+
+    // If ChatGPT is still loading (for example, just after New Chat), wait for it to
+    // finish first; a script started in a page that is being replaced is lost.
+    function waitForChatGPTLoad(timeoutMs) {
+      if (!chatgptView.isLoading()) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          chatgptView.removeEventListener('did-stop-loading', done);
+          resolve(true);
+        };
+        const timer = setTimeout(done, timeoutMs);
+        chatgptView.addEventListener('did-stop-loading', done);
+      });
+    }
+
+    // The in-page script takes at most ~17 s. If the page is replaced while it runs,
+    // executeJavaScript can stay pending forever, so give up waiting after 30 s and
+    // log that, rather than leaving no record of the attempt.
+    const CHATGPT_SEND_SCRIPT_TIMEOUT_MS = 30000;
+
+    async function sendPromptToChatGPT(prompt) {
+      const startedAt = new Date().toISOString();
+      let waitedForLoad = false;
+      rememberChatGPTSentPrompt(prompt);
+      try {
+        waitedForLoad = await waitForChatGPTLoad(8000);
+        let timer;
+        const log = await Promise.race([
+          chatgptView.executeJavaScript(BoardroomChatGPTSend.buildChatGPTSendScript(prompt)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('timed out after ' + CHATGPT_SEND_SCRIPT_TIMEOUT_MS / 1000 + ' s (page may have reloaded)')), CHATGPT_SEND_SCRIPT_TIMEOUT_MS);
+          })
+        ]).finally(() => clearTimeout(timer));
+        recordChatGPTSend(Object.assign({ sentAt: startedAt, waitedForLoad }, log));
+      } catch (error) {
+        recordChatGPTSend({
+          sentAt: startedAt,
+          at: new Date().toISOString(),
+          url: chatgptView.getURL(),
+          waitedForLoad,
+          result: 'script failed: ' + (error && error.message ? error.message : String(error))
+        });
+      }
+    }
+
     async function sendToBoth() {
       const prompt = promptInput.value.trim();
       const file = attachedFile;
@@ -1375,91 +1537,10 @@
             await new Promise(resolve => setTimeout(resolve, 500));
           }
           if (prompt) {
-            // Not awaited: the send-button poll can take up to 10s, and waiting for it
-            // would keep the prompt box filled (and re-sendable) until it finishes.
-            // The poll still runs in the ChatGPT page and logs its outcome when done.
-            chatgptView.executeJavaScript(`
-            (function() {
-              const selectors = [
-                '#prompt-textarea',
-                'textarea[data-id="root"]',
-                'textarea[placeholder*="Message"]',
-                'textarea',
-                '[contenteditable="true"]'
-              ];
-
-              let input = null;
-              for (const selector of selectors) {
-                input = document.querySelector(selector);
-                if (input) break;
-              }
-
-              if (!input) {
-                console.error('ChatGPT input not found');
-                return { at: new Date().toISOString(), input: null, result: 'input not found; prompt not sent' };
-              }
-
-              console.log('ChatGPT input found:', input.tagName, input.id, input.className);
-
-              if (input.tagName === 'TEXTAREA') {
-                // ChatGPT is a React page: setting .value directly shows the text but
-                // React's state stays empty, so Send stays disabled. Use the native setter.
-                const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
-                nativeSetter.call(input, ${JSON.stringify(prompt)});
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
-              } else if (input.contentEditable === 'true') {
-                input.innerHTML = '<p>' + ${JSON.stringify(prompt)} + '</p>';
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-              }
-
-              const sendLog = { at: new Date().toISOString(), input: input.tagName + '#' + input.id, polls: 0 };
-              return new Promise((resolve) => {
-              // Poll for send button to become enabled (file upload may take a while)
-              function pollForSendButton(attempts) {
-                sendLog.polls = attempts;
-                const btnSelectors = [
-                  'button[data-testid="send-button"]',
-                  'button[data-testid="fruitjuice-send-button"]',
-                  'button[aria-label*="Send"]',
-                  'button[aria-label*="send" i]',
-                  'button[data-testid*="send"]'
-                ];
-                let btn = null;
-                for (const selector of btnSelectors) {
-                  try {
-                    btn = document.querySelector(selector);
-                    if (btn && !btn.disabled) break;
-                    btn = null;
-                  } catch(e) {}
-                }
-                if (btn && !btn.disabled) {
-                  console.log('ChatGPT: Send button ready, clicking (attempt ' + attempts + ')');
-                  btn.click();
-                  sendLog.result = 'clicked ' + (btn.getAttribute('data-testid') || btn.getAttribute('aria-label'));
-                  resolve(sendLog);
-                } else if (attempts < 20) {
-                  // Retry every 500ms, up to 10 seconds total
-                  setTimeout(() => pollForSendButton(attempts + 1), 500);
-                } else {
-                  // Last resort: press Enter in the chat box, which ChatGPT treats as Send.
-                  const anyBtn = document.querySelector('button[data-testid="send-button"]') ||
-                                 document.querySelector('button[aria-label*="Send" i]');
-                  sendLog.buttonSeen = anyBtn ? { testid: anyBtn.getAttribute('data-testid'), label: anyBtn.getAttribute('aria-label'), disabled: anyBtn.disabled } : null;
-                  input.focus();
-                  for (const type of ['keydown', 'keypress', 'keyup']) {
-                    input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-                  }
-                  sendLog.result = 'send button never enabled; pressed Enter';
-                  console.error('ChatGPT: Send button never became enabled after 10s; pressed Enter');
-                  resolve(sendLog);
-                }
-              }
-              setTimeout(() => pollForSendButton(1), 300);
-              });
-            })();
-          `).then(sendLog => window.electronAPI.writeDebugFile(sendLog, 'chatgpt-send-debug.json'))
-            .catch(error => console.error('ChatGPT send step failed:', error));
+            // Not awaited: the send-button wait can take several seconds, and waiting
+            // for it would keep the prompt box filled (and re-sendable) until it ends.
+            // The script still runs in the ChatGPT page; its outcome is logged when done.
+            sendPromptToChatGPT(prompt);
           } else {
             // File-only send
             await chatgptView.executeJavaScript(`
@@ -1485,6 +1566,8 @@
           `);
           }
         })());
+      } else if (prompt) {
+        recordChatGPTSend({ at: new Date().toISOString(), result: 'skipped: ChatGPT panel is closed' });
       }
 
       // Claude (only if visible)
@@ -2189,6 +2272,11 @@
     }
 
     submitBtn.addEventListener('click', sendToBoth);
+
+    document.getElementById('close-windows-btn').addEventListener('click', () => {
+      window.electronAPI.closeAllBrowserWindows()
+        .catch(error => console.error('Could not close browser windows:', error));
+    });
 
     promptInput.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
